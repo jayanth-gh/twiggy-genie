@@ -3,6 +3,8 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from app.config import Settings
 from app import db
@@ -33,9 +35,56 @@ def test_database_engine_options_use_timeout_only_for_postgres():
 
     assert postgres_options == {
         "pool_pre_ping": True,
-        "connect_args": {"connect_timeout": 10},
+        "connect_args": {
+            "connect_timeout": 10,
+            "prepare_threshold": None,
+        },
     }
     assert sqlite_options == {"pool_pre_ping": True}
+
+
+def test_postgres_engine_supports_nullpool_migrations():
+    engine = db.create_database_engine(
+        "postgresql+psycopg://db.example.test/app?sslmode=require",
+        poolclass=NullPool,
+    )
+    try:
+        assert isinstance(engine.pool, NullPool)
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("operation", "raises"),
+    [("rollback", True), ("close", False)],
+)
+def test_database_session_invalidates_connection_on_cleanup_error(
+    monkeypatch, operation, raises
+):
+    class FailingDatabaseSession(db.DatabaseSession):
+        invalidated = False
+
+        def invalidate(self):
+            self.invalidated = True
+
+    def fail_cleanup(_session, *args, **kwargs):
+        raise db.DBAPIError.instance(
+            "ROLLBACK",
+            {},
+            RuntimeError("simulated pooled connection failure"),
+            Exception,
+        )
+
+    monkeypatch.setattr(Session, operation, fail_cleanup)
+    session = FailingDatabaseSession()
+
+    if raises:
+        with pytest.raises(db.DBAPIError):
+            session.rollback()
+    else:
+        session.close()
+
+    assert session.invalidated
 
 
 def test_fallback_requires_explicit_opt_in_and_never_runs_in_production(monkeypatch):

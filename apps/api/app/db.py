@@ -3,9 +3,10 @@ import logging
 from threading import RLock
 from typing import Any
 
+from psycopg import Error as PsycopgError
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -17,7 +18,10 @@ logger = logging.getLogger(__name__)
 def database_engine_options(database_url: str) -> dict[str, Any]:
     options: dict[str, Any] = {"pool_pre_ping": True}
     if make_url(database_url).get_backend_name() == "postgresql":
-        options["connect_args"] = {"connect_timeout": 10}
+        options["connect_args"] = {
+            "connect_timeout": 10,
+            "prepare_threshold": None,
+        }
     return options
 
 
@@ -70,6 +74,29 @@ class Base(DeclarativeBase):
     pass
 
 
+class DatabaseSession(Session):
+    def rollback(self) -> None:
+        try:
+            super().rollback()
+        except (DBAPIError, PsycopgError) as exc:
+            logger.warning(
+                "Database rollback failed; invalidating session connection (%s)",
+                type(exc).__name__,
+            )
+            self.invalidate()
+            raise
+
+    def close(self) -> None:
+        try:
+            super().close()
+        except (DBAPIError, PsycopgError) as exc:
+            logger.warning(
+                "Database close/rollback failed; invalidating session connection (%s)",
+                type(exc).__name__,
+            )
+            self.invalidate()
+
+
 def ensure_database_connection() -> bool:
     global _active_engine, _active_dialect, _using_sqlite_fallback, _database_reachable
 
@@ -120,7 +147,12 @@ class DatabaseSessionFactory(sessionmaker[Session]):
         return super().__call__(**local_kw)
 
 
-SessionLocal = DatabaseSessionFactory(bind=engine, autoflush=False, autocommit=False)
+SessionLocal = DatabaseSessionFactory(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+    class_=DatabaseSession,
+)
 
 
 def database_status() -> dict[str, str | bool]:

@@ -374,12 +374,14 @@ def cart_payload(cart: Cart) -> dict[str, object]:
 
 
 def menu_payload(db: Session, restaurant_id: str) -> dict[str, object]:
-    restaurant = db.get(Restaurant, restaurant_id)
+    restaurant = db.execute(
+        select(Restaurant)
+        .where(Restaurant.id == restaurant_id)
+        .options(joinedload(Restaurant.dishes))
+    ).unique().scalar_one_or_none()
     if restaurant is None:
         raise LookupError("Restaurant not found")
-    dishes = db.scalars(
-        select(Dish).where(Dish.restaurant_id == restaurant_id).order_by(Dish.id)
-    )
+    dishes = sorted(restaurant.dishes, key=lambda dish: dish.id)
     return {
         "restaurant": restaurant_payload(restaurant),
         "dishes": [

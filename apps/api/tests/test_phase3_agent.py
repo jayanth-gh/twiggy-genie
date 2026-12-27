@@ -1,9 +1,12 @@
 import json
 from types import SimpleNamespace
 
+from sqlalchemy import event, select
+
 from app import agent
 from google.genai import errors as genai_errors
 from app.config import settings
+from app.models import User
 
 
 def _auth(token):
@@ -245,6 +248,90 @@ def test_configured_tool_loop_uses_commerce_services_without_exposing_raw_text(
     assert "—" in final_message
     assert "I found a safe menu for you." not in final_message
     assert "221B Baker Street" not in final_message
+
+
+def test_get_menu_query_count_is_bounded(client, token_factory, _test_server):
+    token_factory()
+    _test_client, engine, testing_session = _test_server
+    with testing_session() as db:
+        user_id = db.scalar(select(User.id).order_by(User.id.desc()))
+
+    statements = []
+
+    def count_statement(_conn, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count_statement)
+    try:
+        result = agent._execute_tool(
+            user_id,
+            "get_menu",
+            {"restaurant_id": "R001"},
+            "Show me the menu",
+            None,
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", count_statement)
+
+    select_count = sum(statement.lstrip().casefold().startswith("select") for statement in statements)
+    assert select_count == 2
+    assert result["restaurant"]["name"] == "Test Kitchen"
+    assert len(result["dishes"]) == 5
+
+
+def test_repeated_menu_tool_calls_reuse_turn_cache(client, token_factory, monkeypatch):
+    monkeypatch.setattr(
+        agent,
+        "_provider_configs",
+        lambda: [{"name": "fake", "url": "https://example.invalid", "key": "test", "model": "test"}],
+    )
+    completions = iter(
+        [
+            {
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "first-menu",
+                        "function": {
+                            "name": "get_menu",
+                            "arguments": '{"restaurant_id":"R001"}',
+                        },
+                    }
+                ],
+            },
+            {
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "duplicate-menu",
+                        "function": {
+                            "name": "get_menu",
+                            "arguments": '{"restaurant_id":"R001"}',
+                        },
+                    }
+                ],
+            },
+            {"content": "Here is the menu.", "tool_calls": []},
+        ]
+    )
+    monkeypatch.setattr(agent, "_provider_completion", lambda _messages: next(completions))
+    original_execute_tool = agent._execute_tool
+    executions = []
+
+    def counted_execution(user_id, name, *args):
+        executions.append(name)
+        return original_execute_tool(user_id, name, *args)
+
+    monkeypatch.setattr(agent, "_execute_tool", counted_execution)
+
+    response = _chat(client, token_factory(), "Show me the menu")
+    events = _events(response)
+
+    assert executions.count("get_menu") == 1
+    assert any(
+        event == "tool_call" and data.get("cached") is True
+        for event, data in events
+    )
 
 
 def test_successful_cart_add_at_tool_limit_returns_item_and_updated_total(

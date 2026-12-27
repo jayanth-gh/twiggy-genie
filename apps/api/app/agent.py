@@ -12,7 +12,7 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.config import settings
 from app.db import SessionLocal
@@ -233,6 +233,7 @@ def _execute_tool(
         if tool_name == "get_menu":
             result = menu_payload(db, values["restaurant_id"])
             restaurant_name = result["restaurant"]["name"]
+            restaurant_is_open = bool(result["restaurant"]["is_open"])
             dishes = [
                 {**dish, "restaurant_name": restaurant_name}
                 for dish in result["dishes"]
@@ -240,7 +241,7 @@ def _execute_tool(
             result["formatted_suggestions"] = [
                 _format_dish_suggestion(dish)
                 for dish in _deduplicate_dishes(dishes)
-                if _diet_or_allergen_safe(user_id, dish)[0]
+                if _profile_dish_safety(user, dish, restaurant_is_open)[0]
             ]
             return result
         if tool_name == "add_to_cart":
@@ -939,12 +940,6 @@ def _cart_add_details(
     )
 
 
-def _user_diet(user_id: int) -> str | None:
-    with SessionLocal() as db:
-        user = db.get(User, user_id)
-        return user.diet if user is not None else None
-
-
 def _dish_candidates(user_id: int, message: str) -> list[dict[str, Any]]:
     tokens = _normalized_dish_tokens(message)
     with SessionLocal() as db:
@@ -952,15 +947,47 @@ def _dish_candidates(user_id: int, message: str) -> list[dict[str, Any]]:
         if user is None:
             return []
         city = "Hyderabad" if "hyderabadi" in tokens else user.city
-        restaurants = search_restaurants(db, city=city, limit=120)
-        menus = [menu_payload(db, item["id"]) for item in restaurants]
-        dishes = _deduplicate_dishes(
-            [
-                {**dish, "restaurant_name": menu["restaurant"]["name"]}
-                for menu in menus
-                for dish in menu["dishes"]
-            ]
-        )
+
+        def load_dishes(
+            city_name: str | None,
+            *,
+            exclude_city: bool = False,
+        ) -> list[dict[str, Any]]:
+            query = (
+                select(Restaurant)
+                .options(selectinload(Restaurant.dishes))
+                .order_by(Restaurant.id)
+                .limit(120)
+            )
+            if city_name is not None:
+                city_filter = (
+                    Restaurant.city != city_name
+                    if exclude_city
+                    else Restaurant.city.ilike(city_name)
+                )
+                query = query.where(city_filter)
+            restaurants = db.scalars(query)
+            return _deduplicate_dishes(
+                [
+                    {
+                        "id": dish.id,
+                        "restaurant_id": dish.restaurant_id,
+                        "name": sanitize_dish_text(dish.name),
+                        "restaurant_name": sanitize_dish_text(restaurant.name),
+                        "veg_type": dish.veg_type,
+                        "jain_friendly": dish.jain_friendly,
+                        "spice_level": dish.spice_level,
+                        "allergens": dish.allergens,
+                        "price": dish.price,
+                        "prep_minutes": dish.prep_minutes,
+                        "rating": dish.rating,
+                    }
+                    for restaurant in restaurants
+                    for dish in sorted(restaurant.dishes, key=lambda item: item.id)
+                ]
+            )
+
+        dishes = load_dishes(city)
         if not tokens:
             return dishes
 
@@ -989,19 +1016,7 @@ def _dish_candidates(user_id: int, message: str) -> list[dict[str, Any]]:
         ]
         if final_token_matches or city is None:
             return matches
-        all_restaurants = search_restaurants(db, city=None, limit=120)
-        all_menus = [
-            menu_payload(db, item["id"])
-            for item in all_restaurants
-            if item["city"] != city
-        ]
-        other_city_dishes = _deduplicate_dishes(
-            [
-                {**dish, "restaurant_name": menu["restaurant"]["name"]}
-                for menu in all_menus
-                for dish in menu["dishes"]
-            ]
-        )
+        other_city_dishes = load_dishes(city, exclude_city=True)
         cross_city_matches = find_matches(other_city_dishes)
         if cross_city_matches:
             return cross_city_matches
@@ -1009,26 +1024,59 @@ def _dish_candidates(user_id: int, message: str) -> list[dict[str, Any]]:
     return []
 
 
-def _diet_or_allergen_safe(user_id: int, dish: dict[str, Any]) -> tuple[bool, str | None]:
+def _profile_dish_safety(
+    user: User,
+    dish: dict[str, Any],
+    restaurant_is_open: bool,
+) -> tuple[bool, str | None]:
+    if not restaurant_is_open:
+        return False, "closed restaurant"
+    if user.diet == "veg" and dish["veg_type"] != "veg":
+        return False, "diet"
+    if user.diet == "jain" and (
+        dish["veg_type"] != "veg" or not dish["jain_friendly"]
+    ):
+        return False, "diet"
+    if user.diet == "eggetarian" and dish["veg_type"] == "nonveg":
+        return False, "diet"
+    allergen = sorted(set(user.allergens or []).intersection(dish["allergens"] or []))
+    if allergen:
+        return False, f"allergen: {', '.join(allergen)}"
+    return True, None
+
+
+def _filter_safe_dishes(
+    user_id: int,
+    dishes: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str], str | None]:
+    if not dishes:
+        return [], [], None
     with SessionLocal() as db:
         user = db.get(User, user_id)
         if user is None:
-            return False, "Your profile is unavailable."
-        if user.diet == "veg" and dish["veg_type"] != "veg":
-            return False, "diet"
-        if user.diet == "jain" and (
-            dish["veg_type"] != "veg" or not dish["jain_friendly"]
-        ):
-            return False, "diet"
-        if user.diet == "eggetarian" and dish["veg_type"] == "nonveg":
-            return False, "diet"
-        allergen = sorted(set(user.allergens).intersection(dish["allergens"]))
-        if allergen:
-            return False, f"allergen: {', '.join(allergen)}"
-        restaurant = db.get(Restaurant, dish["restaurant_id"])
-        if restaurant is None or not restaurant.is_open:
-            return False, "closed restaurant"
-    return True, None
+            return [], ["profile"], None
+        restaurant_ids = {str(dish["restaurant_id"]) for dish in dishes}
+        open_restaurant_ids = set(
+            db.scalars(
+                select(Restaurant.id).where(
+                    Restaurant.id.in_(restaurant_ids),
+                    Restaurant.is_open.is_(True),
+                )
+            )
+        )
+        safe_dishes: list[dict[str, Any]] = []
+        blocked_reasons: list[str] = []
+        for dish in dishes:
+            is_safe, reason = _profile_dish_safety(
+                user,
+                dish,
+                str(dish["restaurant_id"]) in open_restaurant_ids,
+            )
+            if is_safe:
+                safe_dishes.append(dish)
+            elif reason:
+                blocked_reasons.append(reason)
+        return safe_dishes, blocked_reasons, user.diet
 
 
 def _explicit_allergy_ack(user_id: int, message: str) -> str | None:
@@ -1494,17 +1542,12 @@ def _run_deterministic(
     ):
         search_message = message if _normalized_dish_tokens(message) else ""
         candidates = _dish_candidates(user_id, search_message)
-        safe_candidates = []
-        blocked_reasons: list[str] = []
-        for candidate in candidates:
-            is_safe, reason = _diet_or_allergen_safe(user_id, candidate)
-            if is_safe:
-                safe_candidates.append(candidate)
-            elif reason:
-                blocked_reasons.append(reason)
+        safe_candidates, blocked_reasons, profile_diet = _filter_safe_dishes(
+            user_id, candidates
+        )
         if (
             broad_meal_request
-            and _user_diet(user_id) == "nonveg"
+            and profile_diet == "nonveg"
             and not _explicit_veg_or_egg_request(message)
         ):
             safe_candidates.sort(
@@ -1659,14 +1702,17 @@ def _run_model(
     successful_tools: set[str] = set()
     cart_add_confirmations: list[str] = []
     cart_total_after_add: float | None = None
+    menu_cache: dict[str, dict[str, Any]] = {}
     specific_dish_lookup_attempted = _is_specific_food_request(message)
     if specific_dish_lookup_attempted:
-        for dish in _dish_candidates(user_id, message):
-            is_safe, _reason = _diet_or_allergen_safe(user_id, dish)
-            if is_safe:
-                suggestion = _format_dish_suggestion(dish)
-                if suggestion not in formatted_suggestions:
-                    formatted_suggestions.append(suggestion)
+        candidates = _dish_candidates(user_id, message)
+        safe_candidates, _blocked_reasons, _profile_diet = _filter_safe_dishes(
+            user_id, candidates
+        )
+        for dish in safe_candidates:
+            suggestion = _format_dish_suggestion(dish)
+            if suggestion not in formatted_suggestions:
+                formatted_suggestions.append(suggestion)
     for _round in range(_MAX_TOOL_ROUNDS):
         completion = _provider_completion(messages)
         if completion is None:
@@ -1793,13 +1839,42 @@ def _run_model(
                 )
                 yield from _finish(user_id, response, preview, order)
                 return
-            result, error = yield from _invoke(
-                user_id,
-                name,
-                arguments,
-                message,
-                confirmation_id,
-            )
+            menu_cache_key: str | None = None
+            if name == "get_menu":
+                try:
+                    menu_cache_key = GetMenuInput.model_validate(arguments).restaurant_id
+                except ValidationError:
+                    pass
+            if menu_cache_key is not None and menu_cache_key in menu_cache:
+                yield _sse(
+                    "tool_call",
+                    {
+                        "name": name,
+                        "args_summary": _tool_summary(arguments),
+                        "status": "started",
+                        "cached": True,
+                    },
+                )
+                yield _sse(
+                    "tool_call",
+                    {
+                        "name": name,
+                        "args_summary": _tool_summary(arguments),
+                        "status": "complete",
+                        "cached": True,
+                    },
+                )
+                result, error = menu_cache[menu_cache_key], None
+            else:
+                result, error = yield from _invoke(
+                    user_id,
+                    name,
+                    arguments,
+                    message,
+                    confirmation_id,
+                )
+                if menu_cache_key is not None and error is None:
+                    menu_cache[menu_cache_key] = result
             any_tool_succeeded = any_tool_succeeded or error is None
             if error:
                 tool_content: dict[str, Any] = {"error": error}
