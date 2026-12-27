@@ -21,7 +21,13 @@ network latency. An optional improvement is to migrate/recreate the API service
 availability), keep Neon in `ap-southeast-1`, then update the Vercel
 `NEXT_PUBLIC_API_URL` and API host/origin allowlists if the service URL changes.
 
-## Run with Docker Compose
+## Run with Docker Compose (Optional / Unverified Local Config)
+
+`docker-compose.yml` and `apps/web/Dockerfile` are included as optional local
+container configurations, but Docker images have not been built or tested in
+this environment. To match the live deployment, follow [Run services locally](#run-services-locally)
+and the [Render, Vercel, and Neon deployment instructions](#render-api-with-neon-postgresql)
+instead.
 
 ```sh
 docker compose up --build
