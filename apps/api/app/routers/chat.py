@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -39,6 +40,7 @@ def chat(
     payload: ChatRequest,
     user: User = Depends(get_current_user),
 ) -> StreamingResponse:
+    request_started = time.perf_counter()
     history = [message.model_dump() for message in payload.history]
 
     def stream() -> Iterator[str]:
@@ -58,6 +60,9 @@ def chat(
                     "data": {"message": "The assistant could not complete this request. Please retry."},
                 }
             )
+        finally:
+            duration_ms = (time.perf_counter() - request_started) * 1000
+            logger.info("chat_request_complete duration_ms=%.2f", duration_ms)
 
     return StreamingResponse(
         stream(),

@@ -289,8 +289,18 @@ def _invoke(
         "tool_call",
         {"name": name, "args_summary": _tool_summary(arguments), "status": "started"},
     )
+    tool_started = time.perf_counter()
     try:
-        result = _execute_tool(user_id, name, arguments, message, confirmation_id)
+        try:
+            result = _execute_tool(user_id, name, arguments, message, confirmation_id)
+        finally:
+            duration_ms = (time.perf_counter() - tool_started) * 1000
+            tool_label = name if name in _TOOL_MODELS else "unknown"
+            logger.info(
+                "agent_tool_execution tool=%s duration_ms=%.2f",
+                tool_label,
+                duration_ms,
+            )
     except (LookupError, ValueError, PermissionError, ValidationError) as exc:
         yield _sse(
             "tool_call",
@@ -516,7 +526,12 @@ def _gemini_completion_with_retry(
 ) -> dict[str, Any]:
     for attempt in range(2):
         try:
-            return _gemini_completion(provider, messages)
+            return _gemini_completion(
+                provider,
+                messages,
+                attempt=attempt + 1,
+                retried=attempt > 0,
+            )
         except (genai_errors.APIError, httpx.TimeoutException, TimeoutError) as exc:
             if attempt == 0 and _is_retryable_gemini_error(exc):
                 logger.warning("Gemini request timed out; retrying once")
@@ -529,6 +544,9 @@ def _gemini_completion_with_retry(
 def _gemini_completion(
     provider: dict[str, str],
     messages: list[dict[str, Any]],
+    *,
+    attempt: int = 1,
+    retried: bool = False,
 ) -> dict[str, Any]:
     system_instruction = next(
         (str(message["content"]) for message in messages if message.get("role") == "system"),
@@ -622,22 +640,37 @@ def _gemini_completion(
             timeout=int(_GEMINI_REQUEST_TIMEOUT_SECONDS * 1000)
         ),
     )
+    request_started = time.perf_counter()
+    timed_out = False
     try:
-        response = client.models.generate_content(
-            model=provider["model"],
-            contents=contents,
-            config=genai_types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                tools=[genai_types.Tool(function_declarations=declarations)],
-                temperature=0.2,
-                thinking_config=genai_types.ThinkingConfig(
-                    thinking_level=genai_types.ThinkingLevel.LOW
+        try:
+            response = client.models.generate_content(
+                model=provider["model"],
+                contents=contents,
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    tools=[genai_types.Tool(function_declarations=declarations)],
+                    temperature=0.2,
+                    thinking_config=genai_types.ThinkingConfig(
+                        thinking_level=genai_types.ThinkingLevel.LOW
+                    ),
+                    automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(
+                        disable=True
+                    ),
                 ),
-                automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(
-                    disable=True
-                ),
-            ),
-        )
+            )
+        except (genai_errors.APIError, httpx.TimeoutException, TimeoutError) as exc:
+            timed_out = _is_retryable_gemini_error(exc)
+            raise
+        finally:
+            duration_ms = (time.perf_counter() - request_started) * 1000
+            logger.info(
+                "gemini_generate_content attempt=%d duration_ms=%.2f timed_out=%s retried=%s",
+                attempt,
+                duration_ms,
+                timed_out,
+                retried,
+            )
     finally:
         client.close()
 
