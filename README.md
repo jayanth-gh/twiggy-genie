@@ -5,21 +5,21 @@ monorepo. Its API provides account/profile auth, a PostgreSQL-backed catalog,
 scoped carts and orders, diet/allergen guardrails, and an authenticated MCP
 Streamable HTTP server.
 
-## Live deployments & quick links
+## Live Deployments
 
-- **Web (Vercel):** <https://twiggy-genie-eta-umber.vercel.app>
-- **API (Render, Oregon):** <https://twiggy-genie-rx3c.onrender.com>
-  - Health: <https://twiggy-genie-rx3c.onrender.com/health>
-  - MCP: <https://twiggy-genie-rx3c.onrender.com/mcp>
-- **Database:** Neon PostgreSQL in `ap-southeast-1` (Singapore), using a
-  pooled connection with `sslmode=require`.
+| Component | Deployment |
+| --- | --- |
+| Frontend | Vercel: <https://twiggy-genie-eta-umber.vercel.app> (`apps/web`; `NEXT_PUBLIC_API_URL` is embedded at build time) |
+| Backend | Render Free tier, Oregon (`srv-dcohcpec6qcc7387lq10`): <https://twiggy-genie-rx3c.onrender.com> |
+| Health | <https://twiggy-genie-rx3c.onrender.com/health> |
+| MCP | <https://twiggy-genie-rx3c.onrender.com/mcp> |
+| Database | Neon PostgreSQL, `ap-southeast-1` (Singapore), pooled URL with `sslmode=require` |
 
-The current Render API service uses the Free tier, so it may cold-start after
-inactivity. Render Oregon is also cross-region from Neon Singapore, adding
-network latency. An optional improvement is to migrate/recreate the API service
-`srv-dcohcpec6qcc7387lq10` in Singapore (subject to Render region/plan
-availability), keep Neon in `ap-southeast-1`, then update the Vercel
-`NEXT_PUBLIC_API_URL` and API host/origin allowlists if the service URL changes.
+Render's Free tier may cold-start after inactivity. The Oregon API also
+connects cross-region to Neon Singapore, adding latency. An optional path is
+to migrate/recreate the Render service in Singapore, subject to Render region
+and plan availability, while retaining Neon in `ap-southeast-1`; update the
+Vercel API URL and API host/origin allowlists if the service URL changes.
 
 ## Run with Docker Compose (Optional / Unverified Local Config)
 
@@ -161,14 +161,15 @@ API starting points:
 
 - `POST /api/auth/signup`, `POST /api/auth/login`, and
   `GET/PATCH /api/auth/profile`
-- `POST /api/eval/token` for a fresh profile token (disabled in production by
-  default; see [Evaluation suite](#evaluation-suite))
+- `POST /api/eval/token` for a fresh profile token (disabled in production;
+  see [Evaluation suite](#evaluation-suite))
 - `POST /api/chat` for authenticated SSE chat
-- Streamable HTTP MCP at `POST http://localhost:8000/mcp` with a Bearer token
+- Streamable HTTP MCP at `/mcp` with a Bearer token
 - `GET /api/restaurants`, `GET /api/restaurants/{id}/menu`
 - `GET /api/cart`, `POST/PATCH/DELETE /api/cart/items`
 - `POST /api/orders/preview`, `POST /api/orders/confirm`, `GET /api/orders`
 - `GET /api/orders/{id}/stream` for authenticated live order-status SSE
+- `GET /health`
 
 ## Chat agent and live ordering
 
@@ -217,6 +218,13 @@ tokens, explicitly set `ENABLE_EVAL_ENDPOINT=true` in the API environment and
 ensure `APP_ENV` is not `production`, then restart/redeploy the API. Do this
 only in a controlled test deployment; the endpoint creates users and should
 remain disabled on public production services.
+
+On the live production deployment, evaluators should obtain a Bearer token
+through `/api/auth/signup` or `/api/auth/login` using a designated test
+account. For staged evaluation, enable the eval endpoint only on a controlled
+non-production deployment. Once a token is available, connect an MCP client to
+`https://twiggy-genie-rx3c.onrender.com/mcp` and send
+`Authorization: Bearer <token>`.
 
 Create a fresh evaluation profile/token with `POST /api/eval/token`; for
 example, from PowerShell:
@@ -315,6 +323,21 @@ $env:TWIGGY_GENIE_TOKEN = $response.token
 The `budget` field is optional. Keep the returned token private; do not commit
 it. `/api/auth/login` returns a token usable in the same way.
 
+For an existing test account, a login token can be obtained locally with:
+
+```powershell
+$credentials = @{
+  email = "test-user@example.com"
+  password = "<test-account-password>"
+} | ConvertTo-Json
+$loginResponse = Invoke-RestMethod `
+  -Method Post `
+  -Uri http://localhost:8000/api/auth/login `
+  -ContentType application/json `
+  -Body $credentials
+$env:TWIGGY_GENIE_TOKEN = $loginResponse.token
+```
+
 ### MCP Inspector
 
 Run `npx @modelcontextprotocol/inspector`, select **Streamable HTTP**, and
@@ -405,6 +428,52 @@ OAuth-based sign-in.
    `POST /api/eval/token` should return `404`. In a controlled non-production
    test deployment with `ENABLE_EVAL_ENDPOINT=true`, it should return a
    token; never enable public user creation on the production service.
+
+## Pre-Submission & Verification
+
+Before submitting, confirm the repository is public as intended and check
+working-tree/ignored-file status and Git history for accidental database URL
+material. These commands inspect metadata/search results only; never paste
+secret values into issues, logs, or this README:
+
+```sh
+git log --all -S "postgres://" --oneline
+git log --all -S "postgresql+psycopg://" --oneline
+git status --ignored
+```
+
+In an incognito browser, open the Vercel frontend and exercise:
+
+1. Sign up a test account (or log in), then confirm authenticated profile
+   access.
+2. Send a chat request and check that the stream displays tool progress and
+   assistant messages.
+3. Add a dish to the cart, open the preview, and verify it includes restaurant
+   names and a total.
+4. Explicitly confirm the previewed order and follow its status stream at
+   `/api/orders/{id}/stream`.
+
+For MCP, use a valid Bearer token with
+`https://twiggy-genie-rx3c.onrender.com/mcp`, then initialize the Streamable
+HTTP session and list/call tools. Opening `/mcp` in a browser without an
+`Authorization` header is not a successful MCP health check: the server should
+reject it with an authentication error (`invalid_token` /
+`"Authentication required"`).
+
+## AI Usage Log
+
+- **Chat model:** Gemini 3.5 Flash Lite is the configured Gemini model when
+  `GEMINI_API_KEY` is present. The API can also use its configured Groq or
+  Ollama adapters; deterministic local mode is available when no provider is
+  configured or usable.
+- **Development assistant:** GitHub Copilot was used to implement and review
+  repository changes.
+- **Verification tools:** `pytest` (latest recorded API run: **61 passed**)
+  and `scripts/run_evals.py` (deterministic baseline: **40/40** intent checks).
+- **Verification scope:** automated tests cover API behavior and regressions;
+  the deterministic eval runner checks intent outcomes and guardrail
+  violations. These results do not imply that Docker images or every live
+  provider/deployment path were smoke-tested.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the system layout and dataset
 safety notes.
