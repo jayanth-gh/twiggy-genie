@@ -5,6 +5,22 @@ monorepo. Its API provides account/profile auth, a PostgreSQL-backed catalog,
 scoped carts and orders, diet/allergen guardrails, and an authenticated MCP
 Streamable HTTP server.
 
+## Live deployments & quick links
+
+- **Web (Vercel):** <https://twiggy-genie-eta-umber.vercel.app>
+- **API (Render, Oregon):** <https://twiggy-genie-rx3c.onrender.com>
+  - Health: <https://twiggy-genie-rx3c.onrender.com/health>
+  - MCP: <https://twiggy-genie-rx3c.onrender.com/mcp>
+- **Database:** Neon PostgreSQL in `ap-southeast-1` (Singapore), using a
+  pooled connection with `sslmode=require`.
+
+The current Render API service uses the Free tier, so it may cold-start after
+inactivity. Render Oregon is also cross-region from Neon Singapore, adding
+network latency. An optional improvement is to migrate/recreate the API service
+`srv-dcohcpec6qcc7387lq10` in Singapore (subject to Render region/plan
+availability), keep Neon in `ap-southeast-1`, then update the Vercel
+`NEXT_PUBLIC_API_URL` and API host/origin allowlists if the service URL changes.
+
 ## Run with Docker Compose
 
 ```sh
@@ -88,17 +104,23 @@ without changing URL query options.
 | --- | --- |
 | `DATABASE_URL` | Neon connection URL, with `sslmode=require` |
 | `ENABLE_EVAL_ENDPOINT` | `false` (eval-token creation is disabled in production) |
-| `MCP_ALLOWED_HOSTS` | JSON array containing the API host, e.g. `["<api-service>.onrender.com","<api-service>.onrender.com:443"]` |
-| `MCP_ALLOWED_ORIGINS` | JSON array containing the web origin, e.g. `["https://<web-service>.onrender.com"]` |
-| `MCP_RESOURCE_URL` | `https://<api-service>.onrender.com/mcp` |
-| `MCP_ISSUER_URL` | `https://<api-service>.onrender.com` |
+| `MCP_ALLOWED_HOSTS` | `["twiggy-genie-rx3c.onrender.com","twiggy-genie-rx3c.onrender.com:443"]` |
+| `MCP_ALLOWED_ORIGINS` | `["https://twiggy-genie-eta-umber.vercel.app"]` (add any other deployed frontend origins as needed) |
+| `MCP_RESOURCE_URL` | `https://twiggy-genie-rx3c.onrender.com/mcp` |
+| `MCP_ISSUER_URL` | `https://twiggy-genie-rx3c.onrender.com` |
 
-Set this variable in the Render web service (it is public and is embedded in
-the frontend build):
+The live frontend is deployed on Vercel from the `apps/web` project root.
+Configure this public variable in Vercel before building; it is embedded in
+the frontend bundle:
 
 | Variable | Value |
 | --- | --- |
-| `NEXT_PUBLIC_API_URL` | `https://<api-service>.onrender.com` |
+| `NEXT_PUBLIC_API_URL` | `https://twiggy-genie-rx3c.onrender.com` |
+
+Redeploy the Vercel app after changing this value. The root `render.yaml`
+also defines an optional Render-hosted Docker web service; Docker Compose
+remains the local development setup. For either deployment, the frontend must
+receive `NEXT_PUBLIC_API_URL` at build time.
 
 Include any additional deployed frontend origins in `MCP_ALLOWED_ORIGINS`.
 These allowlist values are JSON arrays. The API uses a 10-second PostgreSQL
@@ -133,7 +155,8 @@ API starting points:
 
 - `POST /api/auth/signup`, `POST /api/auth/login`, and
   `GET/PATCH /api/auth/profile`
-- `POST /api/eval/token` for a fresh profile token
+- `POST /api/eval/token` for a fresh profile token (disabled in production by
+  default; see [Evaluation suite](#evaluation-suite))
 - `POST /api/chat` for authenticated SSE chat
 - Streamable HTTP MCP at `POST http://localhost:8000/mcp` with a Bearer token
 - `GET /api/restaurants`, `GET /api/restaurants/{id}/menu`
@@ -175,12 +198,19 @@ simulator advances and emits `PLACED`, `ACCEPTED`, `PREPARING`,
 
 The API CORS allowlist includes the local web origin
 (`http://localhost:3000`). Add any deployed web origin to `MCP_ALLOWED_ORIGINS`
-as well.
+as well. For the live Vercel site, include
+`https://twiggy-genie-eta-umber.vercel.app`.
 
 ## Evaluation suite
 
 For local testing, set `ENABLE_EVAL_ENDPOINT=true` in `apps/api/.env` while
-`APP_ENV` is not production. Production always returns 404 for this endpoint.
+`APP_ENV` is not production. The live production API currently has this route
+gated off: `POST /api/eval/token` returns `404` when `APP_ENV=production` or
+`ENABLE_EVAL_ENDPOINT=false`. To allow a live evaluator or test harness to mint
+tokens, explicitly set `ENABLE_EVAL_ENDPOINT=true` in the API environment and
+ensure `APP_ENV` is not `production`, then restart/redeploy the API. Do this
+only in a controlled test deployment; the endpoint creates users and should
+remain disabled on public production services.
 
 Create a fresh evaluation profile/token with `POST /api/eval/token`; for
 example, from PowerShell:
@@ -224,6 +254,9 @@ checks the resulting cart and orders, and writes `evals/results.json`.
 Task-success checks measure the declared intent expectations; guardrail
 violations are reported separately. Latest deterministic run:
 
+**Deterministic 40/40 baseline** (`evals/results.json`; separate from the
+latest API unit-test run):
+
 | Metric | Result |
 | --- | ---: |
 | Intent task success | 40 / 40 (100%) |
@@ -237,6 +270,20 @@ Tool-call averages include chat trace tool calls and one MCP `view_cart`
 verification per intent. Provider cost is an estimate based on approximate
 tokens and configurable rates; deterministic mode costs zero.
 
+## Stability and performance notes
+
+The API uses psycopg 3 with Neon transaction-pooling safeguards: chat closes
+the authentication DB session before SSE/agent streaming, failed rollback or
+close operations invalidate the affected connection, and psycopg automatic
+prepared statements are disabled. Alembic continues to use `NullPool`.
+`get_menu` eager-loads dishes; city-wide candidates are fetched in batches,
+and identical menu lookups are cached within a chat turn. Secret-free
+per-step timing logs in `apps/api/app/agent.py` and
+`apps/api/app/routers/chat.py` report Gemini/tool/chat durations without
+logging prompts, credentials, or user data.
+
+Latest API test run: **61 passed** (`python -m pytest -q` from `apps/api`).
+
 ## MCP clients
 
 The MCP server exposes `search_restaurants`, `get_menu`, `add_to_cart`,
@@ -245,7 +292,10 @@ The SDK validates every bearer token against the user token hash in PostgreSQL.
 Tokens issued by eval and login are accepted; a new login replaces the prior
 token for that user.
 
-Obtain a development token after starting the API:
+Obtain a development token after starting the API. This endpoint is disabled
+on the live production deployment as described in [Evaluation suite](#evaluation-suite);
+use a token from `/api/auth/login` there unless a controlled test deployment
+has explicitly enabled eval-token creation.
 
 ```powershell
 $response = Invoke-RestMethod `
@@ -266,9 +316,13 @@ connect to `http://localhost:8000/mcp`. In the connection's custom headers,
 add `Authorization` with value `Bearer <token>`. Initialize the session, then
 use **List Tools** or call one of the eight tools.
 
+For the hosted API, use **Streamable HTTP** URL
+`https://twiggy-genie-rx3c.onrender.com/mcp` and the same request header:
+`Authorization: Bearer <token>`.
+
 ### Cursor
 
-Add this to `.cursor/mcp.json` and restart Cursor with
+For local development, add this to `.cursor/mcp.json` and restart Cursor with
 `TWIGGY_GENIE_TOKEN` in its environment:
 
 ```json
@@ -284,13 +338,31 @@ Add this to `.cursor/mcp.json` and restart Cursor with
 }
 ```
 
+For the hosted service, replace the URL with
+`https://twiggy-genie-rx3c.onrender.com/mcp`; keep
+`Authorization: Bearer ${env:TWIGGY_GENIE_TOKEN}` in the headers:
+
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "url": "https://twiggy-genie-rx3c.onrender.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:TWIGGY_GENIE_TOKEN}"
+      }
+    }
+  }
+}
+```
+
 ### Claude Desktop
 
-Add a custom remote connector for `https://<public-host>/mcp`, choose **No
-sign-in** (or **API key** if offered), and add the request header
-`Authorization` with value `Bearer <token>`. Claude connects to remote servers
-from Anthropic's infrastructure, so it cannot reach your local `localhost`;
-use a trusted HTTPS tunnel or deployed API.
+Add a custom remote connector for
+`https://twiggy-genie-rx3c.onrender.com/mcp`, choose **No sign-in** (or **API
+key** if offered), and add the request header `Authorization` with value
+`Bearer <token>`. Claude connects to remote servers from Anthropic's
+infrastructure, so it cannot reach your local `localhost`; use the deployed
+API or a trusted HTTPS tunnel.
 
 For a tunnel, set `MCP_RESOURCE_URL` to its exact public `/mcp` URL,
 `MCP_ISSUER_URL` to the public base URL, and include its `host:port` in
@@ -309,6 +381,24 @@ MCP_ALLOWED_ORIGINS=["http://localhost:6274","http://127.0.0.1:6274"]
 This app issues its own bearer tokens but does not implement an OAuth
 authorization server; use the static Bearer request-header option, not
 OAuth-based sign-in.
+
+## Smoke test / verification
+
+1. **Health:** request `GET https://twiggy-genie-rx3c.onrender.com/health`;
+   confirm the service responds and reports database reachability.
+2. **Auth and CORS:** sign up or log in through `/api/auth/signup` or
+   `/api/auth/login`, then verify authenticated requests work from the Vercel
+   origin. Confirm that origin is present in `MCP_ALLOWED_ORIGINS`.
+3. **Chat through order:** with the returned Bearer token, send a chat message
+   to `/api/chat` and consume the SSE `tool_call`, `message`, `state`, and
+   `done` events. Add a dish, request a preview and verify item/restaurant
+   names and total, then explicitly confirm the order. Follow the resulting
+   order ID with `GET /api/orders/{id}/stream` and verify the order-status SSE
+   events.
+4. **Eval-token gate:** on the current production API,
+   `POST /api/eval/token` should return `404`. In a controlled non-production
+   test deployment with `ENABLE_EVAL_ENDPOINT=true`, it should return a
+   token; never enable public user creation on the production service.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the system layout and dataset
 safety notes.
