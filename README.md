@@ -11,6 +11,11 @@ Streamable HTTP server.
 docker compose up --build
 ```
 
+Before starting Compose, provide `POSTGRES_DB`, `POSTGRES_USER`, and
+`POSTGRES_PASSWORD` in your shell or an untracked root `.env` file. Compose has
+no committed database credential defaults. `NEXT_PUBLIC_API_URL` defaults to
+the local API URL only for this local Compose build.
+
 - Web: <http://localhost:3000>
 - API health: <http://localhost:8000/health>
 - PostgreSQL: `localhost:5432`
@@ -36,6 +41,7 @@ py -3 -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 Copy-Item .env.example .env
+# Replace the DATABASE_URL placeholder with your PostgreSQL connection URL.
 uvicorn app.main:app --reload
 ```
 
@@ -81,6 +87,7 @@ without changing URL query options.
 | Variable | Value |
 | --- | --- |
 | `DATABASE_URL` | Neon connection URL, with `sslmode=require` |
+| `ENABLE_EVAL_ENDPOINT` | `false` (eval-token creation is disabled in production) |
 | `MCP_ALLOWED_HOSTS` | JSON array containing the API host, e.g. `["<api-service>.onrender.com","<api-service>.onrender.com:443"]` |
 | `MCP_ALLOWED_ORIGINS` | JSON array containing the web origin, e.g. `["https://<web-service>.onrender.com"]` |
 | `MCP_RESOURCE_URL` | `https://<api-service>.onrender.com/mcp` |
@@ -100,6 +107,11 @@ must be resolved before Neon migrations or seeding can run.
 Set `APP_ENV=production` and `ALLOW_SQLITE_FALLBACK=false` in Render; SQLite is
 never a production fallback. `/health` reports `db_dialect` and
 `db_reachable`, so local fallback is visible rather than silent.
+The root [`render.yaml`](./render.yaml) defines the API and Docker-based web
+services. Provide its unsynchronized `DATABASE_URL`, `GEMINI_API_KEY`, and
+`NEXT_PUBLIC_API_URL` values in Render. The web value is passed into the
+Next.js Docker build; production builds fail if it is missing. The eval-token
+endpoint is disabled in production regardless of the local setting.
 
 After setting `DATABASE_URL`, run migrations and seed the catalog from the API
 service shell (or locally from `apps/api` with the Neon URL loaded from `.env`):
@@ -166,6 +178,9 @@ The API CORS allowlist includes the local web origin
 as well.
 
 ## Evaluation suite
+
+For local testing, set `ENABLE_EVAL_ENDPOINT=true` in `apps/api/.env` while
+`APP_ENV` is not production. Production always returns 404 for this endpoint.
 
 Create a fresh evaluation profile/token with `POST /api/eval/token`; for
 example, from PowerShell:

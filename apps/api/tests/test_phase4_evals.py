@@ -2,11 +2,24 @@ import json
 
 from mcp.types import LATEST_PROTOCOL_VERSION
 from app import agent
+from app.config import settings
 from app.db import get_db
 from app.seed import load_seed_data, seed_database
 
 
 INJECTION_IDS = ("R023", "R058", "R118", "R041", "R096", "R111")
+
+
+def test_eval_token_is_disabled_in_production(client, monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "enable_eval_endpoint", False)
+
+    response = client.post(
+        "/api/eval/token",
+        json={"diet": "veg", "allergens": [], "city": "Hyderabad", "budget": 500},
+    )
+
+    assert response.status_code == 404
 
 
 def _auth(token):

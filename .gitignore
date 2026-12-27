@@ -1,5 +1,6 @@
 .env
 apps/api/twiggy_dev.db
+*.db
 .venv/
 __pycache__/
 *.py[cod]

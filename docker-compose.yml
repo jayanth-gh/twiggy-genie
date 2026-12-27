@@ -2,15 +2,15 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-twiggy_genie}
-      POSTGRES_USER: ${POSTGRES_USER:-twiggy}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-twiggy}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-twiggy} -d ${POSTGRES_DB:-twiggy_genie}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?Set POSTGRES_USER} -d ${POSTGRES_DB:?Set POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -20,10 +20,11 @@ services:
       context: .
       dockerfile: apps/api/Dockerfile
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-twiggy}:${POSTGRES_PASSWORD:-twiggy}@postgres:5432/${POSTGRES_DB:-twiggy_genie}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?Set POSTGRES_USER}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:?Set POSTGRES_DB}
       APP_ENV: ${APP_ENV:-development}
       ALLOW_SQLITE_FALLBACK: ${ALLOW_SQLITE_FALLBACK:-false}
       BACKUP_DATABASE_URL: ${BACKUP_DATABASE_URL:-sqlite:///./twiggy_dev.db}
+      ENABLE_EVAL_ENDPOINT: ${ENABLE_EVAL_ENDPOINT:-false}
       MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-http://localhost:8000/mcp}
       MCP_ISSUER_URL: ${MCP_ISSUER_URL:-http://localhost:8000}
       MCP_ALLOWED_HOSTS: '${MCP_ALLOWED_HOSTS:-["localhost:8000","127.0.0.1:8000"]}'
@@ -39,6 +40,18 @@ services:
       ORDER_SIMULATOR_INTERVAL_SECONDS: ${ORDER_SIMULATOR_INTERVAL_SECONDS:-1}
     ports:
       - "8000:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import json,urllib.request; data=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)); assert data['db_reachable']",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     depends_on:
       postgres:
         condition: service_healthy
@@ -47,12 +60,15 @@ services:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     ports:
       - "3000:3000"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
   postgres_data:

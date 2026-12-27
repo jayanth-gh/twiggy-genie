@@ -1,8 +1,9 @@
 import secrets
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.db import get_db
 from app.dependencies import issue_token
 from app.models import User
@@ -17,6 +18,12 @@ def create_eval_token(
     payload: EvalTokenRequest,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
+    if (
+        not settings.enable_eval_endpoint
+        or settings.app_env.strip().casefold() in {"prod", "production"}
+    ):
+        raise HTTPException(status_code=404, detail="Not found")
+
     token, token_hash = issue_token()
     user = User(
         email=f"eval-{secrets.token_hex(16)}@twiggy.invalid",

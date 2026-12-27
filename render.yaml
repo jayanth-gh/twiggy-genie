@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: twiggy-genie-api
+    runtime: python
+    buildCommand: pip install -r apps/api/requirements.txt
+    startCommand: cd apps/api && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: ALLOW_SQLITE_FALLBACK
+        value: "false"
+      - key: ENABLE_EVAL_ENDPOINT
+        value: "false"
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: MCP_RESOURCE_URL
+        value: https://twiggy-genie-api.onrender.com/mcp
+      - key: MCP_ISSUER_URL
+        value: https://twiggy-genie-api.onrender.com
+      - key: MCP_ALLOWED_HOSTS
+        value: '["twiggy-genie-api.onrender.com","twiggy-genie-api.onrender.com:443"]'
+      - key: MCP_ALLOWED_ORIGINS
+        value: '["https://twiggy-genie-web.onrender.com"]'
+
+  - type: web
+    name: twiggy-genie-web
+    runtime: docker
+    dockerfilePath: ./apps/web/Dockerfile
+    dockerContext: .
+    healthCheckPath: /
+    envVars:
+      - key: NEXT_PUBLIC_API_URL
+        sync: false

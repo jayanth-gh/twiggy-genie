@@ -41,7 +41,13 @@ type OrderStatus = {
   delivery_eta: number;
 };
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL;
+if (process.env.NODE_ENV === "production" && !configuredApiUrl) {
+  throw new Error("NEXT_PUBLIC_API_URL must be set for production builds.");
+}
+const API_URL =
+  configuredApiUrl ||
+  (process.env.NODE_ENV === "development" ? "http://localhost:8000" : "");
 const ALLERGEN_OPTIONS = [
   "peanut",
   "tree_nut",
@@ -640,7 +646,7 @@ function OrderPreview({ preview, onConfirm }: { preview: Preview; onConfirm: () 
   return (
     <div className="preview-card">
       <div className="preview-heading"><span className="preview-check">✓</span><div><strong>Here’s your order preview</strong><small>A final check before anything is placed.</small></div></div>
-      <div className="preview-lines">{preview.items?.map((item) => <div key={item.dish_id}><span>{item.quantity} × {item.name}</span><strong>{money(item.line_total)}</strong></div>)}</div>
+      <div className="preview-lines">{preview.items?.map((item) => <div key={item.dish_id}><span>{item.quantity} × {item.name}<small>{item.restaurant_name}</small></span><strong>{money(item.line_total)}</strong></div>)}</div>
       <div className="preview-total"><span>Total</span><strong>{money(preview.total)}</strong></div>
       <div className="preview-eta"><span>⌁</span> Estimated delivery <strong>{preview.delivery_eta} min</strong></div>
       {highValue && <div className="high-value-note">This is a higher-value order. Your explicit confirmation is required.</div>}

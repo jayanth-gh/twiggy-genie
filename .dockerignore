@@ -5,3 +5,8 @@
 **/*.py[cod]
 .git
 .env
+**/.env
+**/.env.*
+!**/.env.example
+**/venv
+**/*.db

@@ -3,10 +3,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    database_url: str = "postgresql+psycopg://twiggy:twiggy@localhost:5432/twiggy_genie"
+    database_url: str
     allow_sqlite_fallback: bool = False
     backup_database_url: str = "sqlite:///./twiggy_dev.db"
     app_env: str = "development"
+    enable_eval_endpoint: bool = False
     mcp_resource_url: str = "http://localhost:8000/mcp"
     mcp_issuer_url: str = "http://localhost:8000"
     mcp_allowed_hosts: list[str] = Field(
